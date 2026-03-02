@@ -257,7 +257,64 @@ def main():
         eval_df = indicator.calculate_with_context(eval_df, df_5m) if hasattr(indicator, 'calculate_with_context') else indicator.calculate(eval_df)
 
     # === 新增 Tab 布局 ===
-    tab_chart, tab_backtest = st.tabs(["📊 图表分析", "🧪 策略回测"])
+    tab_chart, tab_backtest, tab_editor = st.tabs(["📊 图表分析", "🧪 策略回测", "💻 自定义策略编写"])
+    
+    # === 自定义指标代码模板 ===
+    DEFAULT_STRATEGY_TEMPLATE = '''import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+from .indicator_base import IndicatorBase
+
+class MyCustomStrategy(IndicatorBase):
+    @property
+    def name(self) -> str:
+        return "我的专属反弹策略"
+
+    @property
+    def description(self) -> str:
+        return "一个简单的自定义金死叉买卖策略"
+
+    @property
+    def is_main_chart(self) -> bool:
+        return True # 如果是副图指标（如MACD类），请改为 False
+
+    def render_ui(self, df: pd.DataFrame):
+        """在此处为您的指标添加 UI 参数 (将被渲染在侧边栏)"""
+        st.write(f"📈 正在分析 {len(df)} 根 K 线")
+        # 示例参数，可以通过 self.my_param 保存并在以后使用
+        # self.ma_period = st.number_input("均线周期", value=5, step=1)
+
+    def calculate(self, df: pd.DataFrame) -> pd.DataFrame:
+        """在此处编写计算逻辑 (直接操作传入的 DataFrame)"""
+        if df.empty: return df
+        df['custom_MA'] = df['close'].rolling(window=5).mean()
+        return df
+        
+    def plot(self, df: pd.DataFrame, fig: go.Figure, row: int, col: int) -> go.Figure:
+        """(旧版接口可选) 在此处绘制额外线条或图形到图表上"""
+        return fig
+
+    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        基于您的逻辑生成买卖点用于回测：
+        1 为买入 (做多)，-1 为卖出 (平空/开空)，0 为持有/空仓
+        """
+        if 'signal' not in df.columns:
+            df['signal'] = 0
+            
+        if 'custom_MA' in df.columns:
+            # 极简示范：收盘价上穿自编 MA 均线买入，下穿卖出
+            prev_close = df['close'].shift(1)
+            prev_ma = df['custom_MA'].shift(1)
+            
+            golden_cross = (prev_close <= prev_ma) & (df['close'] > df['custom_MA'])
+            death_cross = (prev_close >= prev_ma) & (df['close'] < df['custom_MA'])
+            
+            df.loc[golden_cross, 'signal'] = 1
+            df.loc[death_cross, 'signal'] = -1
+            
+        return df
+'''
     
     with tab_chart:
         # --- 开始绘图 (TradingView Lightweight Charts) ---
@@ -469,15 +526,201 @@ def main():
                     st.write(f"**📉 最大回撤区间**: {metrics['mdd_start_date']} 至 {metrics['mdd_end_date']}")
                     st.write(f"**📈 最大单笔盈利日期**: {metrics['max_profit_date']}")
                     
-                    # 渲染资金曲线图
-                    st.subheader("📈 资金曲线")
-                    st.area_chart(metrics['data'].set_index('date')['equity'])
+                    # 渲染资金曲线与 K 线图（含交易标注）
+                    st.subheader("📈 回测可视化分析")
+                    
+                    # 1. 准备时间映射 (根据 timeframe)
+                    if selected_timeframe in ["分时", "5日"]:
+                         bt_time_col = bt_df['date'].values.astype('int64') // 10**9 
+                    else:
+                         bt_time_col = bt_df['date'].dt.strftime('%Y-%m-%d')
+                    bt_df['time_mapped'] = bt_time_col
+                    
+                    # 2. 准备 K 线数据
+                    bt_candle_data = []
+                    for _, row in bt_df.iterrows():
+                        t = row['time_mapped']
+                        if t is None or pd.isna(t): continue
+                        bt_candle_data.append({
+                            "time": t, 
+                            "open": float(row['open']), 
+                            "high": float(row['high']),
+                            "low": float(row['low']), 
+                            "close": float(row['close'])
+                        })
+                    
+                    # 3. 准备买卖标注 (Markers)
+                    trade_markers = []
+                    for _, trade in trade_log.iterrows():
+                        # 买入标注
+                        t_entry = pd.to_datetime(trade['entry_date'])
+                        t_exit = pd.to_datetime(trade['exit_date'])
+                        
+                        # 查找对应的 time_mapped
+                        if selected_timeframe in ["分时", "5日"]:
+                            entry_time = int(t_entry.timestamp())
+                            exit_time = int(t_exit.timestamp())
+                        else:
+                            entry_time = t_entry.strftime('%Y-%m-%d')
+                            exit_time = t_exit.strftime('%Y-%m-%d')
+                        
+                        trade_markers.append({
+                            "time": entry_time,
+                            "position": "belowBar",
+                            "color": "#2196F3",
+                            "shape": "arrowUp",
+                            "text": f"B @ {trade['entry_price']:.2f}"
+                        })
+                        trade_markers.append({
+                            "time": exit_time,
+                            "position": "aboveBar",
+                            "color": "#e91e63",
+                            "shape": "arrowDown",
+                            "text": f"S @ {trade['exit_price']:.2f} ({trade['profit_pct']*100:.2f}%)"
+                        })
+                    
+                    trade_markers.sort(key=lambda x: x['time'])
+                    
+                    # 4. 准备资金曲线数据
+                    equity_data = []
+                    for _, row in metrics['data'].iterrows():
+                        t = pd.to_datetime(row['date'])
+                        if selected_timeframe in ["分时", "5日"]:
+                            et = int(t.timestamp())
+                        else:
+                            et = t.strftime('%Y-%m-%d')
+                        equity_data.append({"time": et, "value": float(row['equity'])})
+                    
+                    # 5. 配置图表
+                    bt_charts_config = [
+                        {
+                            "chart": {
+                                "height": 450,
+                                "layout": {"background": {"type": "solid", "color": "#ffffff"}, "textColor": "#191919"},
+                                "grid": {"vertLines": {"color": "#f0f0f0"}, "horzLines": {"color": "#f0f0f0"}},
+                                "timeScale": {"timeVisible": selected_timeframe in ["分时", "5日"]}
+                            },
+                            "series": [
+                                {
+                                    "type": "Candlestick",
+                                    "data": bt_candle_data,
+                                    "markers": trade_markers,
+                                    "options": {
+                                        "upColor": "#26a69a", 
+                                        "downColor": "#ef5350",
+                                        "borderVisible": False,
+                                        "wickUpColor": "#26a69a",
+                                        "wickDownColor": "#ef5350"
+                                    }
+                                }
+                            ]
+                        },
+                        {
+                            "chart": {
+                                "height": 200,
+                                "layout": {"background": {"type": "solid", "color": "#f8f9fa"}, "textColor": "#191919"},
+                                "grid": {"vertLines": {"color": "#f0f0f0"}, "horzLines": {"color": "#f0f0f0"}},
+                                "timeScale": {"timeVisible": selected_timeframe in ["分时", "5日"]}
+                            },
+                            "series": [
+                                {
+                                    "type": "Area",
+                                    "data": equity_data,
+                                    "options": {
+                                        "lineColor": "#2962FF", 
+                                        "topColor": "#2962FF", 
+                                        "bottomColor": "rgba(41, 98, 255, 0.28)",
+                                        "lineWidth": 2
+                                    }
+                                }
+                            ]
+                        }
+                    ]
+                    
+                    # 清理并渲染
+                    bt_charts_config = sanitize_data(bt_charts_config)
+                    renderLightweightCharts(bt_charts_config, f"bt_chart_{selected_symbol}_{bt_strategy_name}_{selected_timeframe}")
                 
                 if not trade_log.empty:
                     st.subheader("📝 交易记录")
                     st.dataframe(trade_log)
             else:
                 st.warning(f"策略 {bt_strategy_name} 暂未实现信号生成逻辑 (generate_signals)，请先在指标脚本中实现该方法。")
+
+    with tab_editor:
+        # 这是为了确保 streamlit-ace 正常加载
+        try:
+            from streamlit_ace import st_ace
+            HAS_ACE = True
+        except ImportError:
+            HAS_ACE = False
+
+        st.header("💻 在线构建与热加载量化策略")
+        st.markdown("""
+        这里您可以完全基于 Python 自由编写您的独立量化指标和买卖策略。
+        编写完成后，点击下方 **保存并热加载**，该指标即可立刻在左侧边栏使用！
+        """)
+
+        # 策略基础信息输入
+        col1, col2 = st.columns(2)
+        with col1:
+            strategy_filename = st.text_input("策略文件英文名 (决定存盘位置，如 my_strategy)", value="my_custom_strategy")
+        
+        st.write("### 📜 Python 代码编辑区")
+        
+        # 内置代码管理机制，保留用户已编辑代码
+        if "custom_code" not in st.session_state:
+            st.session_state["custom_code"] = DEFAULT_STRATEGY_TEMPLATE
+            
+        if HAS_ACE:
+            # 引入 Ace 编辑器 (近似 VSCode)
+            code_content = st_ace(
+                value=st.session_state["custom_code"],
+                language="python",
+                theme="dracula",
+                keybinding="vscode",
+                font_size=14,
+                tab_size=4,
+                wrap=True,
+                show_gutter=True,
+                auto_update=True,
+                height=500
+            )
+        else:
+            code_content = st.text_area("请在这里输入您的策略代码", value=st.session_state["custom_code"], height=500)
+
+        # 语法验证与保存
+        if st.button("💾 验证语法并在此项目永久保存", type="primary", use_container_width=True):
+            st.session_state["custom_code"] = code_content
+            
+            # 1. 前置安全与语法校验
+            if not strategy_filename.strip() or not strategy_filename.isidentifier():
+                st.error("文件名必须是有效的纯英文/数字标识符 (例如: my_macd_2)")
+            else:
+                try:
+                    # 尝试用内置 compile 编译抽象语法树检查明显拼写/缩进错误
+                    compile(code_content, f"indicators/{strategy_filename}.py", 'exec')
+                    is_valid = True
+                except SyntaxError as e:
+                    is_valid = False
+                    st.error(f"❌ 代码存在 Python 语法错误，拒绝保存！请检查:\n\n错误信息: {e.msg}\n行号: {e.lineno}\n具体代码: {e.text}")
+                except Exception as e:
+                    is_valid = False
+                    st.error(f"❌ 未知验证错误: {e}")
+
+                # 2. 保存写入
+                if is_valid:
+                    try:
+                        import os
+                        os.makedirs("indicators", exist_ok=True)
+                        file_path = f"indicators/{strategy_filename}.py"
+                        with open(file_path, "w", encoding="utf-8") as f:
+                            f.write(code_content)
+                        st.success(f"✅ 策略已成功保存至 `{file_path}`！正在热重载...")
+                        # 触发页面刷新，让 indicators/__init__.py 自动把这个新文件注册为新指标
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"❌ 存盘失败，可能是权限问题: {e}")
 
 if __name__ == "__main__":
     main()

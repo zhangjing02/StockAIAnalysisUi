@@ -1,6 +1,7 @@
 streamlit
 streamlit-plotly-events
 streamlit-lightweight-charts
+streamlit-ace==0.1.1
 plotly
 pandas
 yfinance
