@@ -1,0 +1,8 @@
+streamlit
+streamlit-plotly-events
+plotly
+pandas
+yfinance
+requests
+scipy
+lxml
