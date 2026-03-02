@@ -1,5 +1,6 @@
 streamlit
 streamlit-plotly-events
+streamlit-lightweight-charts
 plotly
 pandas
 yfinance
