@@ -136,3 +136,61 @@ class GTL_VolatilitySqueeze(IndicatorBase):
         })
         
         return series_list
+
+    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+        if 'signal' not in df.columns:
+            df['signal'] = 0.0
+
+        if 'Momentum' not in df.columns or 'Squeeze_Off' not in df.columns:
+            return df
+            
+        # 寻找 Squeeze Fired (爆发点): 前一根是 On，当前根是 Off
+        fired = df['Squeeze_Off'] & (~df['Squeeze_Off'].shift(1).fillna(False))
+        
+        # 动能为正 -> 做多, 动能为负 -> 做空
+        df.loc[fired & (df['Momentum'] > 0), 'signal'] = 1.0
+        df.loc[fired & (df['Momentum'] < 0), 'signal'] = -1.0
+        
+        # Squeeze 策略通常依赖动能衰竭或者回归来平仓。这里一个简单的逻辑：
+        # 如果当前持仓且动能开始反身 (柱子变色)，立刻出局。
+        # 或者遇到下一个反向 Squeeze Fired 直接反转。为了演示简便，我们只依据 Fired 切入，
+        # 并在动量反向越过零轴时强制平仓 (回到 0)
+        
+        # 先前向填充信号
+        df['signal'] = df['signal'].replace(0.0, np.nan).ffill().fillna(0.0)
+        
+        # 平多仓条件：持有多头 且动量变负
+        close_long = (df['signal'] == 1.0) & (df['Momentum'] < 0)
+        # 平空仓条件：持有空头 且动量变正
+        close_short = (df['signal'] == -1.0) & (df['Momentum'] > 0)
+        
+        # 强制平仓
+        df.loc[close_long | close_short, 'signal'] = 0.0
+        
+        # 重新填充一次以避免强制平仓后又恢复原先信号
+        # 因为上面的 close_long 只是把特定的点置0，为了严谨，更好的方式是：
+        # 遍历，维护当前仓位
+        
+        curr_sig = 0.0
+        signals = df['signal'].values
+        moms = df['Momentum'].values
+        fired_arr = fired.values
+        
+        for i in range(1, len(df)):
+            if fired_arr[i]:
+                if moms[i] > 0:
+                    curr_sig = 1.0
+                elif moms[i] < 0:
+                    curr_sig = -1.0
+            else:
+                 # 检查是否应该平仓
+                 if curr_sig == 1.0 and moms[i] < 0:
+                     curr_sig = 0.0
+                 elif curr_sig == -1.0 and moms[i] > 0:
+                     curr_sig = 0.0
+                     
+            signals[i] = curr_sig
+            
+        df['signal'] = signals
+
+        return df

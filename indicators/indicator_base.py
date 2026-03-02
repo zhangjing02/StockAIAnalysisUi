@@ -60,9 +60,16 @@ class IndicatorBase(ABC):
                  [
                     {
                         "type": "Line", 
-                        "data": [{"time": "2024-01-01", "value": 100}, ...], 
-                        "options": {"color": "blue", "lineWidth": 2}
-                    }
-                 ]
         """
         pass
+
+    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        用于回测系统的信号生成接口。
+        :param df: 被 calculate 处理后的完整 DataFrame。
+        :return: 返回含有 `signal` 目标持仓状态列的新 DataFrame。 (1 为满仓做多，0 为空仓，-1 为做空)
+                 如果不实现此方法，默认不参与回测系统，默认全空仓(0)。
+        """
+        if 'signal' not in df.columns:
+            df['signal'] = 0.0
+        return df

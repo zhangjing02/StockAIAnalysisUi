@@ -45,3 +45,28 @@ class MovingAverage(IndicatorBase):
             row=row, col=col
         )
         return fig
+
+    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        基于 MA 的金叉死叉生成交易信号
+        """
+        df['signal'] = 0
+        
+        # 使用 MA5 和 MA20 均线交叉作为信号
+        if 'MA5' in df.columns and 'MA20' in df.columns:
+            # 记录上一周期的 MA 状态
+            df['prev_ma5'] = df['MA5'].shift(1)
+            df['prev_ma20'] = df['MA20'].shift(1)
+            
+            # 金叉：MA5 上穿 MA20
+            golden_cross = (df['prev_ma5'] <= df['prev_ma20']) & (df['MA5'] > df['MA20'])
+            # 死叉：MA5 下穿 MA20
+            death_cross = (df['prev_ma5'] >= df['prev_ma20']) & (df['MA5'] < df['MA20'])
+            
+            df.loc[golden_cross, 'signal'] = 1
+            df.loc[death_cross, 'signal'] = -1
+            
+            # 清理辅助列
+            df.drop(columns=['prev_ma5', 'prev_ma20'], inplace=True)
+            
+        return df

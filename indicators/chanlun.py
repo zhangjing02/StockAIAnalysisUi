@@ -114,3 +114,23 @@ class Chanlun(IndicatorBase):
         # 基础版示例中我们就省去了示范中枢的渲染。
             
         return series_list
+
+    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        根据顶底分型生成交易信号。
+        由于确认分型需要向后看 n=2 根 K 线，为了避免回测的未来函数(Look-ahead bias)，
+        信号需向后延迟 2 个周期生效。
+        """
+        if 'signal' not in df.columns:
+            df['signal'] = 0
+            
+        if 'fractal_top' in df.columns and 'fractal_bottom' in df.columns:
+            # 延迟2根K线确认信号
+            top_signal = df['fractal_top'].shift(2).fillna(False)
+            bottom_signal = df['fractal_bottom'].shift(2).fillna(False)
+            
+            # 底分型买入，顶分型卖出
+            df.loc[bottom_signal, 'signal'] = 1
+            df.loc[top_signal, 'signal'] = -1
+            
+        return df

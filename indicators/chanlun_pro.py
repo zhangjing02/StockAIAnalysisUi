@@ -344,46 +344,10 @@ class ChanlunPro(IndicatorBase):
             if not pd.isna(df['ema_s'].iloc[i]):
                 ema_s_data.append({"time": t, "value": float(df['ema_s'].iloc[i])})
                 
-        # 2. 提取分型标记转化为 Markers
-        for i in range(len(df)):
-            t = df['time_mapped'].iloc[i]
-            if t is None or pd.isna(t):
-                continue
-            if df['fractal_top'].iloc[i]:
-                all_markers.append({
-                    "time": t, "position": "aboveBar", "color": "red",
-                    "shape": "arrowDown", "text": "顶"
-                })
-            elif df['fractal_bottom'].iloc[i]:
-                all_markers.append({
-                    "time": t, "position": "belowBar", "color": "green",
-                    "shape": "arrowUp", "text": "底"
-                })
-                
-        # 3. 提取买卖信号转化为 Markers
-        for idx, y, txt, color, pos in self.signals:
-            if idx in df.index:
-                t = df['time_mapped'].loc[idx]
-                if pd.isna(t):
-                    continue
-                clean_txt = txt.replace('\n', ' ')
-                all_markers.append({
-                    "time": t,
-                    "position": "belowBar" if pos == 'bottom' else "aboveBar",
-                    "color": color,
-                    "shape": "arrowUp" if pos == 'bottom' else "arrowDown",
-                    "text": clean_txt,
-                    "size": 2
-                })
-                
-        # 强制按时间排序，这是 TradingView 的硬性要求，否则可能导致整个图表渲染失败
-        all_markers.sort(key=lambda x: x['time'])
-        
-        # 将 EMA 附带所有 Markers
+        # 提取完数据后，将 EMA 绘制在主图上
         series_list.append({
             "type": "Line",
             "data": ema_f_data,
-            "markers": all_markers, # LW charts 允许标记挂在任何一条线上，坐标根据 position 决定
             "options": {
                 "color": "rgba(100, 150, 255, 0.8)",
                 "lineWidth": 1,
@@ -455,3 +419,76 @@ class ChanlunPro(IndicatorBase):
         # 因此在 LW Charts 方案中暂时剔除中枢框的渲染，待未来通过横向线段 (priceLine) 或自研插件补全。
         
         return series_list
+
+    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        基于缠论产生的一买、二买及一卖产生信号
+        """
+        # 0.0 为空仓, 1.0 为做多，-1.0 为做空
+        if 'signal' not in df.columns:
+            df['signal'] = 0.0
+            
+        # self.signals: (idx, price, text, color, position)
+        buy_indices = [idx for idx, p, txt, c, pos in self.signals if "买" in txt]
+        sell_indices = [idx for idx, p, txt, c, pos in self.signals if "卖" in txt]
+        
+        # 为了兼容 DataFrame 索引
+        for idx in buy_indices:
+            if idx in df.index:
+                 df.loc[idx, 'signal'] = 1.0
+                 
+        for idx in sell_indices:
+             if idx in df.index:
+                 df.loc[idx, 'signal'] = -1.0
+                 
+        # 填充中间状态，持续持有，直到遇到下一个反向信号
+        df['signal'] = df['signal'].replace(0.0, np.nan).ffill().fillna(0.0)
+        
+        return df
+
+    def get_lw_markers(self, df: pd.DataFrame) -> list:
+        if len(df) == 0:
+            return []
+            
+        if 'time_mapped' not in df.columns:
+            if df['date'].dt.time.nunique() > 1:
+                 df['time_mapped'] = df['date'].values.astype('int64') // 10**9 
+            else:
+                 df['time_mapped'] = df['date'].dt.strftime('%Y-%m-%d')
+                 
+        all_markers = []
+        # 1. 提取分型标记转化为 Markers
+        for i in range(len(df)):
+            t = df['time_mapped'].iloc[i]
+            if t is None or pd.isna(t):
+                continue
+            if df['fractal_top'].iloc[i]:
+                all_markers.append({
+                    "time": t, "position": "aboveBar", "color": "red",
+                    "shape": "arrowDown", "text": "顶", "size": 1
+                })
+            elif df['fractal_bottom'].iloc[i]:
+                all_markers.append({
+                    "time": t, "position": "belowBar", "color": "green",
+                    "shape": "arrowUp", "text": "底", "size": 1
+                })
+                
+        # 2. 提取买卖信号转化为 Markers
+        for idx, y, txt, color, pos in self.signals:
+            if idx in df.index:
+                t = df['time_mapped'].loc[idx]
+                if pd.isna(t):
+                    continue
+                clean_txt = txt.replace('\n', ' ')
+                all_markers.append({
+                    "time": t,
+                    "position": "belowBar" if pos == 'bottom' else "aboveBar",
+                    "color": color,
+                    "shape": "arrowUp" if pos == 'bottom' else "arrowDown",
+                    "text": clean_txt,
+                    "size": 2
+                })
+                
+        # 强制按时间排序，挂载到 K线的主图上
+        all_markers.sort(key=lambda x: x['time'])
+        return all_markers

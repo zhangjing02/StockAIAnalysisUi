@@ -148,3 +148,23 @@ class GTL_AgileMACD(IndicatorBase):
         })
         
         return series_list
+
+    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+        if 'signal' not in df.columns:
+            df['signal'] = 0.0
+            
+        if 'Agile_MACD_DIF' not in df.columns or 'Agile_MACD_DEA' not in df.columns:
+            return df
+
+        # 金叉做多
+        buy_sig = (df['Agile_MACD_DIF'] > df['Agile_MACD_DEA']) & (df['Agile_MACD_DIF'].shift(1).fillna(0) <= df['Agile_MACD_DEA'].shift(1).fillna(0))
+        # 死叉做空
+        sell_sig = (df['Agile_MACD_DIF'] < df['Agile_MACD_DEA']) & (df['Agile_MACD_DIF'].shift(1).fillna(0) >= df['Agile_MACD_DEA'].shift(1).fillna(0))
+
+        df.loc[buy_sig, 'signal'] = 1.0
+        df.loc[sell_sig, 'signal'] = -1.0
+        
+        # 填充信号状态，持有期间保持 1 或 -1
+        df['signal'] = df['signal'].replace(0.0, np.nan).ffill().fillna(0.0)
+
+        return df

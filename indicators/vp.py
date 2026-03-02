@@ -181,4 +181,12 @@ class VolumeProfile(IndicatorBase):
             
         return fig
 
+    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        筹码分布本身主要用于支撑阻力参考，较少直接作为买卖点信号。
+        这里默认返回无操作信号（0）。如果有特定交易策略，也可以在此拓展（如价格突破密集区等）。
+        """
+        if 'signal' not in df.columns:
+            df['signal'] = 0
+        return df
 
